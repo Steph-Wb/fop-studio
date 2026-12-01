@@ -16,7 +16,21 @@ const emptyFlow = (): Flow => ({ entries: [], exits: [] });
  * View state such as focus and folding is deliberately ignored.
  */
 export function documentToMermaid(doc: Document): MermaidResult {
-  const lines: string[] = ['flowchart TD'];
+  return compileDiagram(doc, false);
+}
+export function documentToGraphviz(doc: Document): MermaidResult {
+  return compileDiagram(doc, true);
+}
+function compileDiagram(doc: Document, dot: boolean): MermaidResult {
+  const lines: string[] = dot
+    ? [
+        'digraph FOP {',
+        'graph [rankdir=TB, bgcolor="transparent", nodesep=0.3, ranksep=0.5];',
+        'node [shape=box, fontname="Arial", fontsize=12, style="rounded,filled", fillcolor="#fffef9", color="#91aa9b"];',
+        'edge [fontname="Arial", fontsize=10, color="#61786c"];',
+      ]
+    : ['flowchart TD'];
+  const quote = (value: string) => JSON.stringify(value).replace(/\\u2028/g, ' ');
   const nodeIds: Record<string, string> = {};
   const procedureEntries = new Map<string, string>();
   const calls: { id: string; name: string }[] = [];
@@ -80,14 +94,37 @@ export function documentToMermaid(doc: Document): MermaidResult {
       subroutine: `${id}[["${value}"]]`,
       circle: `${id}(("${value}"))`,
     };
-    write(shapes[shape]);
+    if (dot) {
+      const types: Record<Shape, string> = {
+        rect: 'box',
+        round: 'ellipse',
+        diamond: 'diamond',
+        subroutine: 'box',
+        circle: 'ellipse',
+      };
+      write(
+        id +
+          ' [label=' +
+          quote(labelText || '—') +
+          ', shape=' +
+          types[shape] +
+          (shape === 'diamond' ? ', fillcolor="#fff3d6"' : '') +
+          (shape === 'subroutine' ? ', peripheries=2' : '') +
+          '];',
+      );
+    } else write(shapes[shape]);
     if (shape === 'diamond') decisions.push(id);
     if (astId) nodeIds[astId] = id;
     return id;
   };
   const connect = (from: string[], to: string[], labelText = '') => {
     for (const source of from)
-      for (const target of to) write(`${source} ${labelText ? `-->|${edgeText(labelText)}|` : '-->'} ${target}`);
+      for (const target of to)
+        write(
+          dot
+            ? `${source} -> ${target} [label=${quote(labelText)}];`
+            : `${source} ${labelText ? `-->|${edgeText(labelText)}|` : '-->'} ${target}`,
+        );
   };
   const placeholder = (labelText = '—') => addNode(labelText, 'round');
 
@@ -165,6 +202,11 @@ export function documentToMermaid(doc: Document): MermaidResult {
           connect([decision], branchFlow.entries, branchName);
           exits.push(...branchFlow.exits);
         }
+        if (branches.length && !branches.some((id) => doc.nodes[id].defaultBranch)) {
+          const pass = placeholder(localized('Kein Treffer', 'No match'));
+          connect([decision], [pass], localized('Sonst', 'Else'));
+          exits.push(pass);
+        }
         if (!branches.length) {
           const empty = placeholder(localized('Keine Fallzweige', 'No case branches'));
           connect([decision], [empty]);
@@ -175,8 +217,12 @@ export function documentToMermaid(doc: Document): MermaidResult {
       case 'Procedure': {
         const name = safeExpression(n.slots.header).trim() || localized('Unbenannte Prozedur', 'Unnamed procedure');
         const group = 'fopgroup' + ++subgraphSequence;
-        write(`subgraph ${group}["${text(kindName(n) + ': ' + name)}"]`);
-        write('direction TB');
+        write(
+          dot
+            ? `subgraph cluster_${group} { label=${quote(kindName(n) + ': ' + name)};`
+            : `subgraph ${group}["${text(kindName(n) + ': ' + name)}"]`,
+        );
+        if (!dot) write('direction TB');
         indent++;
         containers.push(group);
         const start = addNode(localized('Start: ', 'Start: ') + name, 'round', id);
@@ -189,7 +235,7 @@ export function documentToMermaid(doc: Document): MermaidResult {
           connect(body.exits, [end]);
         } else connect([start], [end]);
         indent--;
-        write('end');
+        write(dot ? '}' : 'end');
         return emptyFlow();
       }
       case 'Level':
@@ -198,11 +244,18 @@ export function documentToMermaid(doc: Document): MermaidResult {
       case 'OnSelectorBranch': {
         const name = title(n);
         const group = 'fopgroup' + ++subgraphSequence;
-        write(`subgraph ${group}["${text(kindName(n) + (name ? ': ' + name : ''))}"]`);
-        write('direction TB');
+        write(
+          dot
+            ? `subgraph cluster_${group} { label=${quote(kindName(n) + (name ? ': ' + name : ''))};`
+            : `subgraph ${group}["${text(kindName(n) + (name ? ': ' + name : ''))}"]`,
+        );
+        if (!dot) write('direction TB');
         indent++;
         containers.push(group);
-        const ids = [...(n.slots.header || []), ...(n.slots.body || []), ...(n.slots.footer || [])];
+        const ids =
+          n.kind === 'Frame'
+            ? [...(n.slots.header || []), ...(n.slots.body || []), ...(n.slots.footer || [])]
+            : [...(n.slots.body || [])];
         let flow = compileSequence(ids);
         if (!flow.entries.length) {
           const empty = placeholder(localized('Leerer Bereich', 'Empty section'));
@@ -210,7 +263,7 @@ export function documentToMermaid(doc: Document): MermaidResult {
         }
         nodeIds[id] = flow.entries[0];
         indent--;
-        write('end');
+        write(dot ? '}' : 'end');
         return flow;
       }
       case 'And':
@@ -238,9 +291,13 @@ export function documentToMermaid(doc: Document): MermaidResult {
   for (const id of doc.roots) if (doc.nodes[id]?.kind === 'Procedure') compileNode(id, doc.nodes[id]);
   for (const call of calls) {
     const target = procedureEntries.get(call.name);
-    if (target) write(`${call.id} -.-> ${target}`);
+    if (target) write(dot ? `${call.id} -> ${target} [style=dashed, constraint=false];` : `${call.id} -.-> ${target}`);
   }
 
+  if (dot) {
+    lines.push('}');
+    return { code: lines.join('\n'), nodeIds };
+  }
   lines.push(
     '  classDef fopEndpoint fill:#e7eddf,stroke:#245f4b,color:#193d35,stroke-width:1.5px;',
     '  classDef fopDecision fill:#fff3d6,stroke:#a56e16,color:#193d35,stroke-width:1.5px;',

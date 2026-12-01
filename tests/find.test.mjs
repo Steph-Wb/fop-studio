@@ -1,0 +1,24 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { emptyDocument, addNode, History, findText, replaceTextHits } from '../src/core.ts';
+test('Literal replace supports individual hits, all hits and undo', () => {
+  const d = emptyDocument();
+  const n = addNode(d, 'Text');
+  d.roots.push(n.id);
+  n.text = 'U|x U|x U|xy u|X';
+  const h = new History(d);
+  const opts = { matchCase: true, wholeWord: true };
+  let hits = findText(d, 'U|x', opts);
+  assert.equal(hits.length, 2);
+  replaceTextHits(h, [hits[1]], 'U|long');
+  assert.equal(d.nodes[n.id].text, 'U|x U|long U|xy u|X');
+  h.undo();
+  assert.equal(d.nodes[n.id].text, n.text);
+  hits = findText(d, 'U|x', { matchCase: false, wholeWord: true });
+  assert.equal(hits.length, 3);
+  replaceTextHits(h, hits, '$&');
+  assert.equal(d.nodes[n.id].text, '$& $& U|xy $&');
+  h.undo();
+  assert.equal(d.nodes[n.id].text, n.text);
+  assert.equal(findText(d, '', { matchCase: false, wholeWord: false }).length, 0);
+});

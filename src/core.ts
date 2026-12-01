@@ -1494,3 +1494,63 @@ export function editCondition(h: History, id: string, text: string): void {
   h.doc.nextId = next;
   h.commit(patches);
 }
+
+export interface FindOptions {
+  matchCase: boolean;
+  wholeWord: boolean;
+}
+export interface TextHit {
+  id: string;
+  start: number;
+  end: number;
+}
+export function findText(doc: Document, query: string, options: FindOptions): TextHit[] {
+  if (!query) return [];
+  const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pattern = new RegExp(escaped, options.matchCase ? 'gu' : 'giu'),
+    hits: TextHit[] = [];
+  const word = (ch: string) => /[\p{L}\p{N}_|.]/u.test(ch);
+  const work = doc.roots.slice().reverse();
+  while (work.length) {
+    const id = work.pop()!,
+      n = doc.nodes[id];
+    if (n.kind !== 'Text') {
+      const ids = childIds(n);
+      for (let i = ids.length - 1; i >= 0; i--) work.push(ids[i]);
+      continue;
+    }
+    pattern.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = pattern.exec(n.text))) {
+      const start = m.index,
+        end = start + m[0].length;
+      if (
+        options.wholeWord &&
+        (word(Array.from(n.text.slice(0, start)).at(-1) || '') || word(Array.from(n.text.slice(end))[0] || ''))
+      )
+        continue;
+      hits.push({ id, start, end });
+    }
+  }
+  return hits;
+}
+export function replaceTextHits(history: History, hits: TextHit[], replacement: string): number {
+  const groups = new Map<string, TextHit[]>();
+  for (const hit of hits) {
+    if (!groups.has(hit.id)) groups.set(hit.id, []);
+    groups.get(hit.id)!.push(hit);
+  }
+  let count = 0;
+  history.batch(() => {
+    for (const [id, items] of groups) {
+      const original = history.doc.nodes[id].text;
+      let text = original;
+      for (const hit of items.slice().sort((a, b) => b.start - a.start)) {
+        text = text.slice(0, hit.start) + replacement + text.slice(hit.end);
+        count++;
+      }
+      history.text(id, text);
+    }
+  });
+  return count;
+}

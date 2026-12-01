@@ -1,4 +1,7 @@
 import {
+  findText,
+  replaceTextHits,
+  type TextHit,
   procedureDiagnostics,
   parseCondition,
   conditionDisplay,
@@ -34,7 +37,7 @@ import {
   type Encoding,
   type Kind,
 } from './core.ts';
-import { documentToMermaid, type MermaidResult } from './mermaid.ts';
+import { documentToMermaid, documentToGraphviz, type MermaidResult } from './mermaid.ts';
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const germanNames: Record<string, string> = {
   Level: 'Gruppe',
@@ -100,14 +103,18 @@ let fields: { id: string; input: HTMLTextAreaElement }[] = [],
   navLimit = 250,
   raf = 0;
 type ViewMode = 'structure' | 'mermaid';
-type MermaidApi = {
-  initialize: (config: Record<string, unknown>) => void;
-  render: (id: string, code: string) => Promise<{ svg: string }>;
-};
+declare const diagramWorkerSource: string;
+let diagramWorker: Worker | null = null;
+function cancelDiagram() {
+  diagramWorker?.terminate();
+  diagramWorker = null;
+  mermaidRenderSerial++;
+  $('diagram-state').textContent = 'Berechnung abgebrochen.';
+}
+
 let viewMode: ViewMode = 'structure',
   mermaidResult: MermaidResult | null = null,
   mermaidRenderSerial = 0,
-  mermaidInitialized = false,
   mermaidNaturalWidth = 0,
   mermaidNaturalHeight = 0;
 const viewport = $('viewport'),
@@ -160,6 +167,10 @@ function confirmReplace() {
   return !dirty || confirm('Ungespeicherte Änderungen verwerfen?');
 }
 function activateDocument(next: Document, imported = false) {
+  cancelDiagram();
+  $('mermaid-content').replaceChildren();
+  mermaidNaturalWidth = 0;
+  mermaidNaturalHeight = 0;
   lastDiagramClick = null;
   selection = [];
   anchor = null;
@@ -809,6 +820,11 @@ $('zoom').onchange = () => {
 $('structure-view').onclick = () => setViewMode('structure');
 $('mermaid-view').onclick = () => setViewMode('mermaid');
 $('mermaid-fit').onclick = fitMermaid;
+$('diagram-cancel').onclick = cancelDiagram;
+$('diagram-create').onclick = () => {
+  applyFields();
+  scheduleMermaidRender();
+};
 $('mermaid-copy').onclick = () => void copyMermaid();
 $('mermaid-source').onclick = exportMermaidSource;
 $('mermaid-svg').onclick = exportMermaidSvg;
@@ -1968,20 +1984,23 @@ function exportMermaidSvg() {
 async function renderMermaidView(serial: number, renderingDoc: Document) {
   const host = $('mermaid-content');
   try {
-    const result = documentToMermaid(renderingDoc);
-    const api = (globalThis as unknown as { fopMermaid?: MermaidApi }).fopMermaid;
-    if (!api) throw Error('Der lokale Mermaid-Renderer konnte nicht geladen werden.');
-    if (!mermaidInitialized) {
-      api.initialize({
-        startOnLoad: false,
-        securityLevel: 'strict',
-        theme: 'neutral',
-        fontFamily: 'Segoe UI, Arial, sans-serif',
-        flowchart: { useMaxWidth: false, htmlLabels: true, curve: 'basis' },
-      });
-      mermaidInitialized = true;
-    }
-    const rendered = await api.render('fopMermaid' + serial, result.code);
+    const focus = selected || renderingDoc.view.focus;
+    const source =
+      $<HTMLSelectElement>('diagram-scope').value === 'section' && focus
+        ? { ...renderingDoc, roots: [focus] }
+        : renderingDoc;
+    const result = documentToGraphviz(source);
+    const workerUrl = URL.createObjectURL(new Blob([diagramWorkerSource], { type: 'text/javascript' }));
+    const worker = new Worker(workerUrl);
+    URL.revokeObjectURL(workerUrl);
+    diagramWorker = worker;
+    const rendered = await new Promise<{ svg: string }>((resolve, reject) => {
+      worker.onmessage = (e) => (e.data.error ? reject(Error(e.data.error)) : resolve(e.data));
+      worker.onerror = (e) => reject(Error(e.message));
+      worker.postMessage(result.code);
+    });
+    worker.terminate();
+    if (diagramWorker === worker) diagramWorker = null;
     if (serial !== mermaidRenderSerial || doc !== renderingDoc || viewMode !== 'mermaid') return;
     mermaidResult = result;
     host.innerHTML = rendered.svg;
@@ -1992,7 +2011,7 @@ async function renderMermaidView(serial: number, renderingDoc: Document) {
     const box = (diagram.getAttribute('viewBox') || '').trim().split(/[ ,]+/).map(Number);
     mermaidNaturalWidth = box[2] || Number(diagram.getAttribute('width')) || 800;
     mermaidNaturalHeight = box[3] || Number(diagram.getAttribute('height')) || 600;
-    for (const [astId, mermaidId] of Object.entries(result.nodeIds)) {
+    for (const [astId, mermaidId] of Object.entries({} as Record<string, string>)) {
       const element = host.querySelector<SVGGElement>(`[id^="flowchart-${mermaidId}-"]`);
       if (!element) continue;
       element.setAttribute('data-fop-id', astId);
@@ -2017,7 +2036,8 @@ async function renderMermaidView(serial: number, renderingDoc: Document) {
     }
     applyMermaidZoom();
     syncMermaidSelection();
-    status('Mermaid-Diagramm aktualisiert.');
+    $('diagram-state').textContent = 'Grafik erstellt. Nach Änderungen bitte ausdrücklich aktualisieren.';
+    status('Ablaufgrafik erstellt.');
   } catch (error) {
     if (serial !== mermaidRenderSerial || doc !== renderingDoc || viewMode !== 'mermaid') return;
     const messageText = document.createElement('p');
@@ -2027,6 +2047,8 @@ async function renderMermaidView(serial: number, renderingDoc: Document) {
   }
 }
 function scheduleMermaidRender() {
+  diagramWorker?.terminate();
+  diagramWorker = null;
   const serial = ++mermaidRenderSerial;
   const renderingDoc = doc;
   const host = $('mermaid-content');
@@ -2064,10 +2086,21 @@ function renderSource() {
   ])
     $(id).hidden = isMermaid;
   $('edit-hint').hidden = isMermaid || !!doc.view.readingMode;
-  for (const id of ['mermaid-fit', 'mermaid-copy', 'mermaid-source', 'mermaid-svg']) $(id).hidden = !isMermaid;
+  for (const id of [
+    'mermaid-fit',
+    'mermaid-copy',
+    'mermaid-source',
+    'mermaid-svg',
+    'diagram-create',
+    'diagram-cancel',
+    'diagram-scope',
+    'diagram-state',
+  ])
+    $(id).hidden = !isMermaid;
   $('quickbar').hidden = isSource || isMermaid || !!doc.view.readingMode || !selected;
-  if (isMermaid) scheduleMermaidRender();
-  else mermaidRenderSerial++;
+  if (isMermaid) {
+    $('diagram-state').textContent = 'Grafik wird nur über Erstellen / Aktualisieren neu berechnet.';
+  } else mermaidRenderSerial++;
   for (const id of ['save', 'save-as', 'export', 'preview', 'undo', 'redo'])
     $<HTMLButtonElement>(id).disabled =
       isSource ||
@@ -2328,3 +2361,215 @@ $('help').onclick = () =>
     'Arbeiten mit FOP Studio',
     '1. ETF, SPX oder Projekt öffnen und den Zeichensatz anhand der Vorschau bestätigen.\n2. Links einen Bereich wählen oder im Programm suchen.\n3. Elemente auswählen und per Doppelklick oder Bearbeiten ändern. Pfeile klappen Strukturen ein und aus.\n4. Über + neue Elemente einfügen; vorhandene Blöcke kopieren oder verschieben.\n5. Als Projekt speichern, um später weiterzuarbeiten.\n6. Ausgabeprofil wählen, FOP-Vorschau prüfen und exportieren.\n\nMERMAID-ANSICHT\nÜber Mermaid den gesamten Ablauf als Flowchart anzeigen. Ein Klick auf einen Knoten wählt das zugehörige FOP-Element aus. Einpassen und Zoom steuern die Darstellung. Mermaid kopieren, .mmd und SVG erzeugen Dateien zur Weiterverwendung. Die Mermaid-Ansicht ist read-only; bearbeitet wird im Struktogramm.\n\nGeöffnete Dateien werden nicht hochgeladen. Der Unterstützungslink öffnet eine externe Website und benötigt Internet.\n\nGenerierte Programme vor produktiver Nutzung in abas testen.\n\nDIREKT IM DIAGRAMM ARBEITEN\n+ zwischen Blöcken oder in einem leeren Zweig: Element einfügen.\nDoppelklick / F2: Text oder Bedingung direkt bearbeiten.\nKlick: ganzen Block auswählen. Shift+Klick: zusammenhängende Blöcke auswählen.\nStrg+C / Strg+X: kopieren / ausschneiden.\n+ Einfügestelle wählen, Strg+V: einsetzen.\nStrg+D: Auswahl vollständig duplizieren.\nLeiste unten: Auswahl mit IF oder Schleife umschliessen.\nGriff rechts am Block: auf eine + Stelle ziehen.\nStrg+Z / Strg+Y: Rückgängig / Wiederholen.\n\nIMPORT UND EXPORT\nWarum kann der Export eines importierten Programms gestoppt werden?\n\nManche Programme enthalten bereits Befehle, die Prozeduraufrufe und den Rücksprung zur Aufrufstelle verwalten. FOP Studio erzeugt diese Verwaltung selbst. Wenn zusätzlich Befehle der bisherigen Verwaltung vorhanden sind oder übernommener Code auf die von FOP Studio verwendeten Verwaltungsvariablen zugreift, können Konflikte entstehen. Deshalb stoppt FOP Studio den Export.\n\nDie Meldung nennt das betroffene Element, den gefundenen Befehl und, soweit verfügbar, die Quellzeile. Suche diese Stelle im Programm und prüfe, wofür sie verwendet wird. Entferne oder ändere sie nur, wenn geklärt ist, dass sie zur bisherigen Aufrufverwaltung gehört und nicht mehr benötigt wird. Nicht ungeprüft löschen: Andere Programmteile könnten davon abhängen.\n\nWenn die Verwendung unklar ist, lass die Stelle von einer mit dem Programm vertrauten Person prüfen. Danach erneut exportieren und das Ergebnis in einer abas-Testumgebung testen. FOP Studio entfernt solche Befehle nicht automatisch.',
   );
+
+// Search stays separate from the outline filter and never rewrites generated FOP.
+let findAnchor: string | null = null,
+  findCurrent: TextHit | null = null,
+  findDocument: Document | null = null,
+  findRevision = -1;
+function findInput(id: string) {
+  return $<HTMLInputElement>(id);
+}
+function findModel(): Document {
+  if (doc.metadata.sourceReadOnly !== 'true') return doc;
+  const model = emptyDocument();
+  const n = addNode(model, 'Text');
+  n.text = doc.metadata.sourceOnly || '';
+  model.roots = [n.id];
+  return model;
+}
+function resetFind() {
+  findCurrent = null;
+  findDocument = doc;
+  findRevision = history.revision;
+  $('find-context').replaceChildren();
+  $('find-status').textContent = 'Bereit.';
+}
+function openFind(replace = false) {
+  applyFields();
+  findAnchor = selected;
+  resetFind();
+  $('find-panel').hidden = false;
+  $('replace-fields').hidden = !replace;
+  $('replace-actions').hidden = !replace;
+  $('find-title').textContent = replace ? 'Suchen und Ersetzen' : 'Suchen';
+  for (const id of ['find-replace', 'find-replace-all'])
+    $<HTMLButtonElement>(id).disabled = doc.metadata.sourceReadOnly === 'true';
+  if (doc.metadata.sourceReadOnly === 'true')
+    $('find-status').textContent = 'FOP-Quelltext ist schreibgeschützt. Suchen ist möglich.';
+  findInput('find-query').focus();
+  findInput('find-query').select();
+}
+function searchHits(): TextHit[] {
+  if (findDocument !== doc) {
+    findAnchor = selected;
+    resetFind();
+  } else if (findRevision !== history.revision) {
+    findCurrent = null;
+    findRevision = history.revision;
+  }
+  const model = findModel();
+  let hits = findText(model, findInput('find-query').value, {
+    matchCase: findInput('find-case').checked,
+    wholeWord: findInput('find-word').checked,
+  });
+  if (findInput('find-start').value === 'here' && findAnchor && model.nodes[findAnchor]) {
+    const order: string[] = [],
+      work = model.roots.slice().reverse();
+    while (work.length) {
+      const id = work.pop()!;
+      order.push(id);
+      const ids = childIds(model.nodes[id]);
+      for (let i = ids.length - 1; i >= 0; i--) work.push(ids[i]);
+    }
+    const allowed = new Set(order.slice(order.indexOf(findAnchor)));
+    hits = hits.filter((h) => allowed.has(h.id));
+  }
+  return hits;
+}
+function showFindHit(hit: TextHit, index: number, total: number) {
+  findCurrent = hit;
+  const text = findModel().nodes[hit.id].text,
+    line = text.slice(0, hit.start).split('\n').length;
+  const preview = $('find-context');
+  preview.replaceChildren();
+  preview.append(document.createTextNode(text.slice(Math.max(0, hit.start - 90), hit.start)));
+  const mark = document.createElement('mark');
+  mark.textContent = text.slice(hit.start, hit.end);
+  preview.append(mark, document.createTextNode(text.slice(hit.end, hit.end + 120)));
+  $('find-status').textContent = 'Treffer ' + (index + 1) + ' von ' + total + ' · Textzeile ' + line;
+  if (doc.metadata.sourceReadOnly === 'true') {
+    const row = $('source-view').children[line - 1] as HTMLElement;
+    if (row) row.scrollIntoView({ block: 'center' });
+    return;
+  }
+  const locs = locations(doc);
+  let visible = hit.id,
+    loc = locs.get(visible);
+  while (loc?.parent && ['header', 'condition', 'footer', 'operands'].includes(loc.slot)) {
+    visible = loc.parent;
+    loc = locs.get(visible);
+  }
+  let parent = locs.get(visible)?.parent;
+  while (parent) {
+    collapsed.delete(parent);
+    parent = locs.get(parent)?.parent;
+  }
+  collapsed.delete(visible);
+  doc.view.focus = null;
+  viewMode = 'structure';
+  rebuild();
+  pick(visible);
+  reveal(visible);
+}
+function nextFind(back = false) {
+  applyFields();
+  const hits = searchHits();
+  if (!hits.length) {
+    findCurrent = null;
+    $('find-context').replaceChildren();
+    $('find-status').textContent = findInput('find-query').value
+      ? 'Keine Treffer im Suchbereich.'
+      : 'Bitte einen Suchtext eingeben.';
+    return;
+  }
+  const at = findCurrent
+    ? hits.findIndex((h) => h.id === findCurrent!.id && h.start === findCurrent!.start && h.end === findCurrent!.end)
+    : -1;
+  let index = at < 0 ? (back ? hits.length - 1 : 0) : at + (back ? -1 : 1);
+  if (index < 0 || index >= hits.length) {
+    if (!findInput('find-wrap').checked) {
+      $('find-status').textContent = back ? 'Anfang des Suchbereichs erreicht.' : 'Ende des Suchbereichs erreicht.';
+      return;
+    }
+    index = back ? hits.length - 1 : 0;
+  }
+  showFindHit(hits[index], index, hits.length);
+}
+function replaceFound(all = false) {
+  applyFields();
+  if (doc.metadata.sourceReadOnly === 'true') return;
+  const hits = searchHits();
+  if (!hits.length) {
+    $('find-status').textContent = 'Keine Treffer im Suchbereich.';
+    return;
+  }
+  const hit =
+    findCurrent &&
+    hits.find((h) => h.id === findCurrent!.id && h.start === findCurrent!.start && h.end === findCurrent!.end);
+  if (!all && !hit) {
+    nextFind();
+    return;
+  }
+  const chosen = all ? hits : [hit!],
+    before = history.revision;
+  const count = replaceTextHits(history, chosen, findInput('find-replacement').value);
+  if (history.revision !== before) markDirty();
+  findRevision = history.revision;
+  findCurrent = null;
+  rebuild();
+  $('find-context').replaceChildren();
+  $('find-status').textContent = count + ' Treffer ersetzt. Mit Strg+Z rückgängig machen.';
+  if (!all && hit) {
+    const remaining = searchHits();
+    const oldIndex = hits.findIndex((h) => h === hit);
+    const nextOld = hits.slice(oldIndex + 1).find((h) => h.id !== hit.id);
+    const end = hit.start + findInput('find-replacement').value.length;
+    let next = remaining.findIndex((h) => h.id === hit.id && h.start >= end);
+    if (next < 0 && nextOld) next = remaining.findIndex((h) => h.id === nextOld.id);
+    if (next < 0 && findInput('find-wrap').checked && remaining.length) next = 0;
+    if (next >= 0) showFindHit(remaining[next], next, remaining.length);
+  }
+}
+$('find-open').onclick = () => safe(() => openFind());
+$('replace-open').onclick = () => safe(() => openFind(true));
+$('find-close').onclick = () => {
+  $('find-panel').hidden = true;
+  viewport.focus();
+};
+$('find-next').onclick = () => safe(() => nextFind());
+$('find-prev').onclick = () => safe(() => nextFind(true));
+$('find-replace').onclick = () => safe(() => replaceFound());
+$('find-replace-all').onclick = () => safe(() => replaceFound(true));
+for (const id of ['find-query', 'find-case', 'find-word', 'find-start'])
+  $(id).addEventListener(id === 'find-query' ? 'input' : 'change', () => {
+    if (id === 'find-start') findAnchor = selected;
+    resetFind();
+  });
+window.addEventListener(
+  'keydown',
+  (e) => {
+    if ((e.ctrlKey || e.metaKey) && ['f', 'h'].includes(e.key.toLowerCase())) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      safe(() => openFind(e.key.toLowerCase() === 'h'));
+      return;
+    }
+    if (!$('find-panel').hidden) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        $('find-close').click();
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        safe(() => nextFind(e.shiftKey));
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        $('undo').click();
+        resetFind();
+      }
+      return;
+    }
+    if (e.key === 'F3') {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      safe(() => {
+        if ($('find-panel').hidden) openFind();
+        nextFind(e.shiftKey);
+      });
+    }
+  },
+  true,
+);

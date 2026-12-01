@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { addNode, emptyDocument } from '../src/core.ts';
-import { documentToMermaid } from '../src/mermaid.ts';
+import { documentToMermaid, documentToGraphviz } from '../src/mermaid.ts';
 
 function textNode(doc, text, target) {
   const n = addNode(doc, 'Text');
@@ -78,4 +78,30 @@ test('Mermaid uses English labels and supports deep and large documents', () => 
   assert.match(result.code, /-->|Yes|/);
   assert.match(result.code, /Start: Deep/);
   assert.ok(Object.keys(result.nodeIds).length >= 6000);
+});
+
+test('Graphviz renders complete documents and selected roots as SVG', async () => {
+  const { instance } = await import('@viz-js/viz');
+  const viz = await instance();
+  const d = emptyDocument('SVG');
+  const n = addNode(d, 'If');
+  d.roots.push(n.id);
+  textNode(d, 'U|x <> ""', n.slots.condition);
+  textNode(d, '.formel U|x = "A"', n.slots.then);
+  textNode(d, 'OUTSIDE', d.roots);
+  for (const source of [d, { ...d, roots: [n.id] }]) {
+    const dot = documentToGraphviz(source).code;
+    const svg = viz.renderString(dot, { format: 'svg', engine: 'dot' });
+    assert.match(svg, /<svg/);
+    assert.match(svg, /U\|x/);
+    assert.equal(dot.includes('OUTSIDE'), source === d);
+    assert.ok(!dot.includes('classDef'));
+  }
+});
+test('Offline HTML permits the embedded renderer without network access', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const html = await readFile(new URL('../src/index.html', import.meta.url), 'utf8');
+  assert.match(html, /worker-src blob:/);
+  assert.match(html, /'wasm-unsafe-eval'/);
+  assert.match(html, /connect-src 'none'/);
 });

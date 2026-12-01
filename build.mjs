@@ -1,6 +1,7 @@
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { stripTypeScriptTypes } from 'node:module';
 import { build as bundle } from 'esbuild';
+import { fileURLToPath } from 'node:url';
 
 async function source(path) {
   const code = stripTypeScriptTypes(await readFile(new URL(path, import.meta.url), 'utf8'))
@@ -22,7 +23,7 @@ const [core, mermaidGenerator, app, config, templateSource, mermaidLicense] = aw
 const mermaidBundle = await bundle({
   stdin: {
     contents: "import mermaid from 'mermaid'; globalThis.fopMermaid = mermaid;",
-    resolveDir: new URL('.', import.meta.url).pathname,
+    resolveDir: fileURLToPath(new URL('.', import.meta.url)),
     sourcefile: 'mermaid-global.js',
     loader: 'js',
   },
@@ -32,6 +33,19 @@ const mermaidBundle = await bundle({
   platform: 'browser',
   target: 'es2022',
   legalComments: 'inline',
+  write: false,
+});
+const workerBundle = await bundle({
+  stdin: {
+    contents:
+      "import {instance} from '@viz-js/viz'; self.onmessage=async e=>{try{const viz=await instance();self.postMessage({svg:viz.renderString(e.data,{format:'svg',engine:'dot'})});}catch(error){self.postMessage({error:String(error)});}}",
+    resolveDir: fileURLToPath(new URL('.', import.meta.url)),
+    loader: 'js',
+  },
+  bundle: true,
+  minify: true,
+  format: 'iife',
+  platform: 'browser',
   write: false,
 });
 const escape = (s) =>
@@ -52,7 +66,17 @@ const template = templateSource
   .replace('<!-- SUPPORT_LINK -->', supportLink())
   .replace('<!-- MERMAID_LICENSE -->', () => '<!--\nMermaid license:\n' + mermaidLicense.replace(/--/g, '—') + '\n-->')
   .replace('/* MERMAID_BUNDLE */', () => scriptText(mermaidBundle.outputFiles[0].text));
-const html = template.replace('/* BUNDLE */', () => scriptText(core + '\n' + mermaidGenerator + '\n' + app));
+const html = template.replace('/* BUNDLE */', () =>
+  scriptText(
+    core +
+      '\n' +
+      mermaidGenerator +
+      '\nconst diagramWorkerSource=' +
+      JSON.stringify(workerBundle.outputFiles[0].text) +
+      ';\n' +
+      app,
+  ),
+);
 await mkdir(new URL('./dist', import.meta.url), { recursive: true });
 await writeFile(new URL('./dist/FOP-Studio.html', import.meta.url), html);
 console.log('dist/FOP-Studio.html built; Mermaid and application embedded for offline use.');
