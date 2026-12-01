@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
-    "test": "node --disable-warning=ExperimentalWarning --test tests/core.test.mjs tests/mermaid.test.mjs tests/session.test.mjs tests/spx.test.mjs tests/procedures.test.mjs tests/find.test.mjs",
+    "test": "node --disable-warning=ExperimentalWarning --test tests/core.test.mjs tests/mermaid.test.mjs tests/session.test.mjs tests/spx.test.mjs tests/procedures.test.mjs tests/find.test.mjs tests/pwa.test.mjs",
     "check": "tsc --noEmit",
     "build:site": "node build-site.mjs",
     "lint": "eslint .",

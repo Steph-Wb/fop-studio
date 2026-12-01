@@ -55,3 +55,11 @@ Nur Studio-generierte Befehle werden umgestellt. Eingetragene und importierte Te
 Anwendervariablen werden mit U| angesprochen. Bei .art / .type steht der deklarierte Name gemäss abas-Syntax ohne U|; beispielsweise .art integer zaehler und danach .formel U|zaehler = 0.
 
 Grundlage: lokale abas-Onlinehilfe, Kapitel FO.INTERPRETER, FO.WEITER, FO.FORMEL, FO.ART und FO.ENDE (Stand 13.10.2023). Die proprietären Unterlagen sind nicht Bestandteil dieses Repositorys. Englisch generierte Programme vor produktiver Nutzung in abas testen.
+
+## Installierbare Web-App
+
+Die Web-App unter `app.html` lässt sich in Edge/Chrome über **App installieren** oder das Browsermenü installieren. Nach „Offline bereit“ kann sie ohne Internet gestartet werden. Firmenrichtlinien können die Installation verhindern.
+
+Nur die Anwendungsdateien werden zwischengespeichert, keine geöffneten Projekte oder FOP-Dateien. Projekte weiterhin als Dateien speichern. Browserdaten löschen entfernt auch die Offline-Kopie. Updates werden angeboten und erst nach Klick geladen; ungespeicherte Projekte müssen vorher gespeichert werden. Andere offene Fenster werden nicht automatisch neu geladen.
+
+`FOP-Studio.html` bleibt der eigenständige Offline-Download ohne Service Worker. Die Landingpage verlinkt sowohl App als auch Download.

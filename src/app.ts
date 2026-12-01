@@ -2573,3 +2573,12 @@ window.addEventListener(
   },
   true,
 );
+
+window.addEventListener('fop-before-update', (event) => {
+  try {
+    applyFields();
+    if (dirty || tabs.some((t) => t.dirty)) event.preventDefault();
+  } catch {
+    event.preventDefault();
+  }
+});

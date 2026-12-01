@@ -27,3 +27,5 @@ for (const [template, output, sourceLabel] of [
 await copyFile(new URL('./dist/FOP-Studio.html', import.meta.url), new URL('./site/FOP-Studio.html', import.meta.url));
 await writeFile(new URL('./site/.nojekyll', import.meta.url), '');
 console.log('GitHub Pages site built in site/.');
+
+await import('./pwa/build.mjs');
