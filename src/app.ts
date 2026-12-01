@@ -166,7 +166,9 @@ function confirmReplace() {
   applyFields();
   return !dirty || confirm('Ungespeicherte Änderungen verwerfen?');
 }
+let diagramReturn: { document: Document; x: number; y: number; zoom: number } | null = null;
 function activateDocument(next: Document, imported = false) {
+  diagramReturn = null;
   cancelDiagram();
   $('mermaid-content').replaceChildren();
   mermaidNaturalWidth = 0;
@@ -2011,25 +2013,28 @@ async function renderMermaidView(serial: number, renderingDoc: Document) {
     const box = (diagram.getAttribute('viewBox') || '').trim().split(/[ ,]+/).map(Number);
     mermaidNaturalWidth = box[2] || Number(diagram.getAttribute('width')) || 800;
     mermaidNaturalHeight = box[3] || Number(diagram.getAttribute('height')) || 600;
-    for (const [astId, mermaidId] of Object.entries({} as Record<string, string>)) {
-      const element = host.querySelector<SVGGElement>(`[id^="flowchart-${mermaidId}-"]`);
-      if (!element) continue;
-      element.setAttribute('data-fop-id', astId);
+    const targets = new Map<string, string>();
+    for (const [astId, graphId] of Object.entries(result.nodeIds)) {
+      if (!targets.has(graphId)) targets.set(graphId, astId);
+    }
+    for (const element of Array.from(host.querySelectorAll<SVGGElement>('g.node, g.cluster'))) {
+      const graphId = element.querySelector(':scope > title')?.textContent || '';
+      const astId = targets.get(graphId);
+      if (!astId) continue;
       element.setAttribute('tabindex', '0');
-      element.setAttribute('role', 'button');
-      element.setAttribute('aria-label', label(doc, doc.nodes[astId]) || names[doc.nodes[astId].kind]);
-      element.setAttribute('aria-pressed', 'false');
-      const choose = () =>
-        safe(() => {
-          if (viewMode !== 'mermaid' || !doc.nodes[astId]) return;
-          pick(astId);
-          syncMermaidSelection();
-          status('Element im Mermaid-Diagramm ausgewählt.');
-        });
-      element.addEventListener('click', choose);
+      element.setAttribute('role', 'link');
+      element.setAttribute('data-fop-id', astId);
+      element.setAttribute('aria-label', 'Im Struktogramm öffnen: ' + label(renderingDoc, renderingDoc.nodes[astId]));
+      element.style.cursor = 'pointer';
+      const choose = () => safe(() => openDiagramTarget(renderingDoc, astId));
+      element.addEventListener('click', (event) => {
+        event.stopPropagation();
+        choose();
+      });
       element.addEventListener('keydown', (event) => {
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault();
+          event.stopPropagation();
           choose();
         }
       });
@@ -2062,6 +2067,7 @@ function scheduleMermaidRender() {
   }, 120);
 }
 function renderSource() {
+  $('diagram-back').hidden = !diagramReturn || diagramReturn.document !== doc || viewMode !== 'structure';
   const isSource = doc.metadata.sourceReadOnly === 'true';
   if (isSource) viewMode = 'structure';
   const isMermaid = viewMode === 'mermaid' && !isSource;
@@ -2582,3 +2588,46 @@ window.addEventListener('fop-before-update', (event) => {
     event.preventDefault();
   }
 });
+
+function openDiagramTarget(source: Document, id: string) {
+  if (source !== doc || !doc.nodes[id]) {
+    message('Grafik ist veraltet', 'Dieses Element ist nicht mehr vorhanden. Bitte die Grafik aktualisieren.');
+    return;
+  }
+  applyFields();
+  const panel = $('mermaid-panel');
+  diagramReturn = { document: doc, x: panel.scrollLeft, y: panel.scrollTop, zoom: scale };
+  const parents = locations(doc);
+  let visible = id,
+    loc = parents.get(visible);
+  while (loc?.parent && ['header', 'condition', 'footer', 'operands'].includes(loc.slot)) {
+    visible = loc.parent;
+    loc = parents.get(visible);
+  }
+  let parent = parents.get(visible)?.parent;
+  while (parent) {
+    collapsed.delete(parent);
+    parent = parents.get(parent)?.parent;
+  }
+  collapsed.delete(visible);
+  doc.view.collapsed = [...collapsed];
+  doc.view.focus = null;
+  $<HTMLInputElement>('search').value = '';
+  viewMode = 'structure';
+  rebuild();
+  pick(visible);
+  reveal(visible);
+  status('Im Struktogramm geöffnet. Zurück zur Grafik führt zur vorherigen Ansicht.');
+}
+$('diagram-back').onclick = () =>
+  safe(() => {
+    const place = diagramReturn;
+    if (!place || place.document !== doc) return;
+    applyFields();
+    scale = place.zoom;
+    $<HTMLSelectElement>('zoom').value = String(scale);
+    viewMode = 'mermaid';
+    rebuild(false);
+    applyMermaidZoom();
+    $('mermaid-panel').scrollTo(place.x, place.y);
+  });

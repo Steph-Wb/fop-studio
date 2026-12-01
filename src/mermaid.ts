@@ -261,7 +261,7 @@ function compileDiagram(doc: Document, dot: boolean): MermaidResult {
           const empty = placeholder(localized('Leerer Bereich', 'Empty section'));
           flow = { entries: [empty], exits: [empty] };
         }
-        nodeIds[id] = flow.entries[0];
+        nodeIds[id] = dot ? 'cluster_' + group : flow.entries[0];
         indent--;
         write(dot ? '}' : 'end');
         return flow;

@@ -103,7 +103,7 @@ function session() {
   const code = html.match(/<script type="module">([\s\S]*?)<\/script>/)[1];
   vm.runInContext(
     code +
-      '\nglobalThis.api={get, emptyDocument, addNode, setDocument, switchTab, removeTab, saveActive, exportToFile, writeExport, loadProject, projectJSON, readOpenedFile, includeName, jumpName, jumpTargets, copySelection, pasteAt, goToJump, goToProcedure, navigationBack, foldBelow, editNode, handleDiagramClick, get collapsed(){return collapsed}, pick, tabs, setViewMode, currentMermaidResult, get viewMode(){return viewMode}, get doc(){return doc}, get history(){return history}, get active(){return activeTab}, markDirty};'.replace(
+      '\nglobalThis.api={openDiagramTarget, get, emptyDocument, addNode, setDocument, switchTab, removeTab, saveActive, exportToFile, writeExport, loadProject, projectJSON, readOpenedFile, includeName, jumpName, jumpTargets, copySelection, pasteAt, goToJump, goToProcedure, navigationBack, foldBelow, editNode, handleDiagramClick, get collapsed(){return collapsed}, pick, tabs, setViewMode, currentMermaidResult, get viewMode(){return viewMode}, get doc(){return doc}, get history(){return history}, get active(){return activeTab}, markDirty};'.replace(
         'get, emptyDocument',
         'emptyDocument',
       ),
@@ -635,4 +635,30 @@ test('Mermaid view shows the whole document and survives tab switches', () => {
   api.setViewMode('mermaid');
   assert.equal(api.viewMode, 'structure');
   assert.equal(get('mermaid-view').disabled, true);
+});
+
+test('SVG navigation reveals folded target and restores graphic scroll position', () => {
+  const { api, get } = session();
+  const d = api.emptyDocument('Graph');
+  const block = api.addNode(d, 'Block');
+  const n = api.addNode(d, 'Text');
+  n.text = 'target';
+  block.slots.body.push(n.id);
+  d.roots.push(block.id);
+  api.setDocument(d);
+  api.collapsed.add(block.id);
+  api.setViewMode('mermaid');
+  get('mermaid-panel').scrollLeft = 120;
+  get('mermaid-panel').scrollTop = 345;
+  api.openDiagramTarget(d, n.id);
+  assert.equal(api.viewMode, 'structure');
+  assert.equal(api.collapsed.has(block.id), false);
+  assert.equal(get('diagram-back').hidden, false);
+  get('diagram-back').onclick();
+  assert.equal(api.viewMode, 'mermaid');
+  assert.equal(get('mermaid-panel').scrollLeft, 120);
+  assert.equal(get('mermaid-panel').scrollTop, 345);
+  delete d.nodes[n.id];
+  api.openDiagramTarget(d, n.id);
+  assert.equal(api.viewMode, 'mermaid');
 });
